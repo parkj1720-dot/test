@@ -1,0 +1,90 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag name for the prerelease (e.g. v0.0.0-dev)'
+        required: true
+        default: 'v0.0.0-dev'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    strategy:
+      matrix:
+        platform: [Win32, x64]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.platform == 'Win32' && 'x86' || 'x64' }}
+
+      - name: Build (msbuild ${{ matrix.platform }} Release)
+        shell: cmd
+        run: |
+          msbuild tray.sln /m /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+
+      - name: Verify subsystem is Windows GUI
+        shell: cmd
+        run: |
+          dumpbin /headers ${{ matrix.platform }}\Release\tray.exe | findstr /C:"Windows GUI" || (echo Subsystem check failed && exit /b 1)
+
+      - name: Stage artifact
+        shell: cmd
+        run: |
+          mkdir dist 2>nul
+          copy /Y ${{ matrix.platform }}\Release\tray.exe dist\tray-${{ matrix.platform }}.exe
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tray-${{ matrix.platform }}
+          path: dist/tray-${{ matrix.platform }}.exe
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten artifacts
+        run: |
+          mkdir -p release
+          find artifacts -name 'tray-*.exe' -exec cp {} release/ \;
+          ls -la release
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create / update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: ${{ steps.tag.outputs.name }}
+          prerelease: ${{ steps.tag.outputs.prerelease }}
+          files: release/*.exe
+          generate_release_notes: true
